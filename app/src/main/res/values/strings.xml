@@ -1,4 +1,19 @@
 <resources>
     <string name="app_name">Pokedle</string>
-    <string name="house">Ceci est une maison</string>
+    <string name="tagline">A deduction game</string>
+    <string name="start_game">Start game</string>
+    <string name="pokedex">Pokedex</string>
+    <string name="home">Home</string>
+    <string name="close">Close</string>
+    <string name="search_label">Search (English or French)</string>
+    <string name="guess_label">Your guess (English or French)</string>
+    <string name="no_match">No match</string>
+    <string name="give_up">Give up</string>
+    <string name="play_again">Play again</string>
+    <string name="won">Correct! It was %1$s.</string>
+    <string name="lost">The answer was %1$s.</string>
+    <string name="result_stats">Guesses: %1$d · Streak: %2$d · Wins: %3$d · Best: %4$d</string>
+    <string name="rules">Find the hidden species. Type a name and pick it from the list: each guess is compared with the answer.\n\nGreen: correct.\nYellow: right type in the wrong slot, or a number to adjust. ▲ means the answer is higher, ▼ lower.\nRed: wrong.\n\nYou have unlimited guesses.</string>
+    <string name="about">About and privacy</string>
+    <string name="about_text">Privacy: this app collects no data. It has no internet access, no ads, no analytics and no accounts. Your win count, streak and best score stay on this device; uninstalling the app erases them.\n\nFull policy: thegeekeuhhhhhhh.github.io/Pokedle/privacy.html\n\nThis is an unofficial, free fan project. It is not affiliated with, endorsed or sponsored by Nintendo, Creatures Inc., GAME FREAK inc. or The Pokémon Company. Pokémon and Pokémon character names are trademarks of their respective owners.\n\nSpecies data: PokeAPI (pokeapi.co).</string>
 </resources>

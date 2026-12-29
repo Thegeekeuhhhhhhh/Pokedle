@@ -1,564 +1,273 @@
 package com.thegeekeuhhhhhhhindustries.pokedle
 
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.content.res.Configuration
 import android.os.Bundle
-import android.util.Log
-import android.view.LayoutInflater
-import android.widget.ImageButton
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontWeight.Companion.W900
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import coil.compose.AsyncImage
-import com.thegeekeuhhhhhhhindustries.pokedle.ui.theme.PokedleTheme
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import java.io.InputStream
+import com.thegeekeuhhhhhhhindustries.pokedle.ui.theme.ExactGreen
+import com.thegeekeuhhhhhhhindustries.pokedle.ui.theme.PartialYellow
+import com.thegeekeuhhhhhhhindustries.pokedle.ui.theme.Sun
+import com.thegeekeuhhhhhhhindustries.pokedle.ui.theme.WrongRed
 
 class Game : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_game)
-        enableEdgeToEdge()
-        setContent {
-            PokedleTheme {
-                Box(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
-                        Image(
-                            painter = painterResource(R.drawable.poke_bg),
-                            contentDescription = "Poke background",
-                            contentScale = ContentScale.FillBounds,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    } else {
-                        Image(
-                            painter = painterResource(R.drawable.poke_bg_landscape),
-                            contentDescription = "Poke background",
-                            contentScale = ContentScale.FillBounds,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    }
-
-                    GetHomeButton(start = {
-                        val intent = Intent(this@Game, MainActivity::class.java)
-                        startActivity(intent)
-                    })
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    )
-                    {
-                        PokedleGame(resources.openRawResource(R.raw.data))
-                    }
-                }
-            }
+        val all = PokemonRepository.load(applicationContext)
+        val store = StatsStore(applicationContext)
+        setScreen {
+            GameScreen(all, store.load(), saveStats = store::save, onHome = ::finish)
         }
     }
 }
 
-data class pokemon (
-    val name: String,
-    val data: pokeData,
-)
-
-@SuppressLint("UnsafeOptInUsageError")
-@Serializable
-data class pokeData (
-    val french_name :String,
-    val type1: String,
-    val type2: String?,
-    val habitat: String?,
-    val color: String,
-    val evolution_stage: Int,
-    val height: Int,
-    val weight: Int,
-    val image_link: String,
-)
-
 @Composable
-fun PokedleGame(content: InputStream) {
-    var guess by remember { mutableStateOf("") }
-    var feedback by remember { mutableStateOf("") }
-    val jsonstr = content.bufferedReader().readText()
+fun GameScreen(
+    all: List<Pokemon>,
+    initialStats: Stats,
+    saveStats: (Stats) -> Unit,
+    onHome: () -> Unit,
+    pickTarget: () -> Pokemon = all::random,
+) {
+    val byId = remember(all) { all.associateBy { it.id } }
 
-    val pokelistMap = remember {
-        Json.decodeFromString<Map<String, pokeData>>(jsonstr)
+    // Saved as ids so that a rotation or a process death doesn't restart the game.
+    var targetId by rememberSaveable { mutableIntStateOf(pickTarget().id) }
+    var guessIds by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var gaveUp by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var stats by remember { mutableStateOf(initialStats) }
+
+    val target = byId.getValue(targetId)
+    val won = targetId in guessIds
+    val finished = won || gaveUp
+    val suggestions = remember(query, guessIds) { search(all, query).filter { it.id !in guessIds } }
+    val focus = LocalFocusManager.current
+
+    fun updateStats(new: Stats) {
+        stats = new
+        saveStats(new)
     }
-    val pokelist = remember { mutableStateOf(pokelistMap) }
 
-    val guessData = pokelist.value[guess.lowercase()]
-
-    val targetName = remember { pokelistMap.keys.random() }
-    val targetData = pokelistMap[targetName]
-
-    val tried = remember { mutableMapOf<String, pokeData>() }
-    var changedResearch by remember { mutableStateOf(true) }
-
-    var toDisplay = remember { mutableStateListOf<Pair<String, String>>() }
+    fun guess(pokemon: Pokemon) {
+        if (finished || pokemon.id in guessIds) return
+        guessIds += pokemon.id
+        query = ""
+        focus.clearFocus()
+        if (pokemon.id == targetId) updateStats(stats.afterWin(guessIds.size))
+    }
 
     Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Top,
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .padding(top = 140.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            /*
-            Text(
-                text = "🔍 Target (debug): ${targetName.replaceFirstChar { it.uppercase() }}",
-                fontSize = 18.sp,
-                color = Color.Red,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-            */
-
-            OutlinedTextField(
-                value = guess,
-                onValueChange = {
-                    guess = it
-                    changedResearch = true
-                },
-                label = { Text("Guess the Pokemon !") }
-            )
-        }
-
-        if (changedResearch) {
-            if (guess.isEmpty()) {
-                toDisplay.clear()
-            } else {
-                toDisplay.clear()
-                for (elt in pokelist.value.keys) {
-                    if (elt.lowercase().startsWith(guess.lowercase()) && !tried.contains(elt)) {
-                        toDisplay.add(
-                            Pair(
-                                elt,
-                                pokelist.value[elt]?.image_link ?: ""
-                            )
-                        )
-                    }
-                }
-            }
-            changedResearch = false
-        }
-
-        val state = rememberScrollState(0)
-        if (toDisplay.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .background(Color.Transparent)
-                    .padding(20.dp)
-                    .height(250.dp)
-                    .verticalScroll(state),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                for (i in toDisplay.indices) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(onClick = {
-                            val chosen = toDisplay[i].first
-                            guess = chosen
-                            val guessData = pokelistMap[guess.lowercase()]
-                            /*
-                            if (guess.lowercase() == targetName.lowercase()) {
-                                feedback =
-                                    "✅ Correct! It was ${targetName.replaceFirstChar { it.uppercase() }}.\n"
-                                feedback += """
-                                    - Type: ${targetData?.type1}${if (targetData?.type2 != null) "/${targetData.type2}" else ""}
-                                    - Color: ${targetData?.color}
-                                    - Height: ${targetData?.height}
-                                    - Weight: ${targetData?.weight}
-                                    - Stage: ${targetData?.evolution_stage}
-                                """.trimIndent()
-                            } else if (guessData != null) {
-                                feedback = "❌ Wrong! Try again.\n"
-                                feedback += "- Type: ${guessData.type1}" +
-                                        (if (guessData.type2 != null) "/${guessData.type2}" else "") +
-                                        if ((guessData.type1 == targetData?.type1 || guessData.type1 == targetData?.type2) ||
-                                            (guessData.type2 != null && (guessData.type2 == targetData?.type1 || guessData.type2 == targetData?.type2))
-                                        ) {
-                                            " ✅"
-                                        } else {
-                                            ""
-                                        }
-                                feedback += "\n- Color: ${guessData.color}" +
-                                        if (guessData.color == targetData?.color) " ✅" else ""
-                                feedback += "\n- Height: ${guessData.height}" +
-                                        when {
-                                            guessData.height == targetData?.height -> " ✅"
-                                            guessData.height > (targetData?.height ?: 0) -> " 🔽"
-                                            else -> " 🔼"
-                                        }
-
-                                feedback += "\n- Weight: ${guessData.weight}" +
-                                        when {
-                                            guessData.weight == targetData?.weight -> " ✅"
-                                            guessData.weight > (targetData?.weight ?: 0) -> " 🔽"
-                                            else -> " 🔼"
-                                        }
-                                feedback += "\n- Stage: ${guessData.evolution_stage}" +
-                                        if (guessData.evolution_stage == targetData?.evolution_stage) " ✅" else ""
-                            }
-                            */
-                            guess = ""
-                            tried[chosen] = guessData as pokeData
-                            changedResearch = true
-                        }) {
-                            AsyncImage(
-                                model = toDisplay[i].second,
-                                placeholder = painterResource(R.drawable.loading),
-                                error = painterResource(R.drawable.poke_bg),
-                                contentDescription = "Image of ${toDisplay[i].first}",
-                                modifier = Modifier
-                                    .height(50.dp)
-                                    .width(50.dp)
-                            )
-                            Text(
-                                text = toDisplay[i].first.replaceFirstChar {
-                                    if (it.isLowerCase()) it.titlecase() else it.toString()
-                                },
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.W700,
-                            )
-
-                        }
-                    }
+        TopBar(stringResource(R.string.app_name), onHome) {
+            if (!finished && guessIds.isNotEmpty()) {
+                TextButton(onClick = {
+                    gaveUp = true
+                    query = ""
+                    focus.clearFocus()
+                    updateStats(stats.afterGivingUp())
+                }) {
+                    Text(stringResource(R.string.give_up), color = Color.White)
                 }
             }
         }
 
-        val state2 = rememberScrollState(0)
-        if (tried.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .padding(10.dp)
-                    .height(400.dp)
-                    .verticalScroll(state2),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Type1",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Type2",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Color",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Habitat",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Height",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Weight",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                    Text(
-                        text = "Evol. Stage",
-                        modifier = Modifier.width(50.dp).fillMaxWidth(),
-                        style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
-                    )
-                }
-                for (i in tried.keys.reversed()) {
-                    Box(Modifier.background(Color.White)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                AsyncImage(
-                                    model = tried[i]?.image_link,
-                                    placeholder = painterResource(R.drawable.loading),
-                                    error = painterResource(R.drawable.poke_bg),
-                                    contentDescription = "Image of $i",
-                                    modifier = Modifier
-                                        .height(50.dp)
-                                        .width(50.dp)
-                                )
-                                Text(
-                                    text = i.replaceFirstChar {
-                                        if (it.isLowerCase()) it.titlecase() else it.toString()
-                                    },
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.W700,
-                                )
-                            }
-
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-
-                                var col = Color.Red
-                                if (tried[i]?.type1 == targetData?.type1) {
-                                    col = Color.Green;
-                                }
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    var txt = tried[i]?.type1.toString()
-                                    if (txt == "null") {
-                                        txt = "None"
-                                    }
-                                    Text(txt, fontSize = 12.sp);
-                                }
-
-                                col = Color.Red
-                                if (tried[i]?.type2 == targetData?.type2) {
-                                    col = Color.Green;
-                                }
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    var txt = tried[i]?.type2.toString()
-                                    if (txt == "null") {
-                                        txt = "None"
-                                    }
-                                    Text(txt, fontSize = 12.sp);
-                                }
-
-                                col = Color.Red
-                                if (tried[i]?.color == targetData?.color) {
-                                    col = Color.Green;
-                                }
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    var txt = tried[i]?.color.toString()
-                                    if (txt == "null") {
-                                        txt = "None"
-                                    }
-                                    Text(txt, fontSize = 12.sp);
-                                }
-
-                                col = Color.Red
-                                if (tried[i]?.habitat == targetData?.habitat) {
-                                    col = Color.Green;
-                                }
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    var txt = tried[i]?.habitat.toString()
-                                    if (txt == "null") {
-                                        txt = "None"
-                                    }
-                                    Text(txt, fontSize = 12.sp);
-                                }
-
-                                col = Color.Yellow
-                                if (tried[i]?.height == targetData?.height) {
-                                    col = Color.Green;
-                                }
-                                Log.i("lol", tried[i]?.height.toString())
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (tried[i]?.height!! > targetData?.height!!) {
-                                        Box(
-                                            modifier = Modifier.drawWithCache {
-                                                val path = Path()
-                                                path.moveTo(10f, 40f)
-                                                path.lineTo(size.width / 2f, size.height / 2f + 40)
-                                                path.lineTo(size.width - 10f, 40f)
-                                                path.close()
-                                                onDrawBehind {
-                                                    drawPath(
-                                                        path,
-                                                        Color.DarkGray,
-                                                        style = Stroke(width = 10f)
-                                                    )
-                                                }
-                                            }.fillMaxSize()
-                                        )
-                                    } else if (tried[i]?.height!! < targetData?.height!!) {
-                                        Box(
-                                            modifier = Modifier.drawWithCache {
-                                                val path = Path()
-                                                path.moveTo(
-                                                    10f,
-                                                    size.height - 40f
-                                                ) // Left base corner
-                                                path.lineTo(
-                                                    size.width / 2f,
-                                                    size.height / 2f - 40f
-                                                ) // Tip of arrow (higher up)
-                                                path.lineTo(
-                                                    size.width - 10f,
-                                                    size.height - 40f
-                                                ) // Right base corner
-                                                path.close()
-                                                onDrawBehind {
-                                                    drawPath(
-                                                        path,
-                                                        Color.DarkGray,
-                                                        style = Stroke(width = 10f)
-                                                    )
-                                                }
-                                            }.fillMaxSize()
-                                        )
-                                    }
-                                    val h = tried[i]?.height!!.toDouble() / 10
-                                    Text(h.toString() + "0m", fontSize = 12.sp);
-                                }
-
-                                col = Color.Yellow
-                                if (tried[i]?.weight == targetData?.weight) {
-                                    col = Color.Green;
-                                }
-                                Log.i("lol", tried[i]?.weight.toString())
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (tried[i]?.weight!! > targetData?.weight!!) {
-                                        Box(
-                                            modifier = Modifier.drawWithCache {
-                                                val path = Path()
-                                                path.moveTo(10f, 40f)
-                                                path.lineTo(size.width / 2f, size.height / 2f + 40)
-                                                path.lineTo(size.width - 10f, 40f)
-                                                path.close()
-                                                onDrawBehind {
-                                                    drawPath(
-                                                        path,
-                                                        Color.DarkGray,
-                                                        style = Stroke(width = 10f)
-                                                    )
-                                                }
-                                            }.fillMaxSize()
-                                        )
-                                    } else if (tried[i]?.weight!! < targetData?.weight!!) {
-                                        Box(
-                                            modifier = Modifier.drawWithCache {
-                                                val path = Path()
-                                                path.moveTo(
-                                                    10f,
-                                                    size.height - 40f
-                                                ) // Left base corner
-                                                path.lineTo(
-                                                    size.width / 2f,
-                                                    size.height / 2f - 40f
-                                                ) // Tip of arrow (higher up)
-                                                path.lineTo(
-                                                    size.width - 10f,
-                                                    size.height - 40f
-                                                ) // Right base corner
-                                                path.close()
-                                                onDrawBehind {
-                                                    drawPath(
-                                                        path,
-                                                        Color.DarkGray,
-                                                        style = Stroke(width = 10f)
-                                                    )
-                                                }
-                                            }.fillMaxSize()
-                                        )
-                                    }
-                                    Text(tried[i]?.weight.toString() + "kg", fontSize = 12.sp);
-                                }
-
-                                col = Color.Red
-                                if (tried[i]?.evolution_stage == targetData?.evolution_stage) {
-                                    col = Color.Green;
-                                }
-                                Box(
-                                    modifier = Modifier.size(50.dp).background(col),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    var txt = tried[i]?.evolution_stage.toString()
-                                    if (txt == "null") {
-                                        txt = "None"
-                                    }
-                                    Text(txt, fontSize = 12.sp);
-                                }
-                            }
-                        }
-                    }
-                }
+        if (finished) {
+            ResultCard(target, won, guessIds.size, stats) {
+                targetId = generateSequence(pickTarget).take(20).firstOrNull { it.id != targetId }?.id
+                    ?: targetId
+                guessIds = intArrayOf()
+                gaveUp = false
             }
         } else {
-            Column(modifier = Modifier.height(250.dp)) {}
+            SearchField(query, { query = it }, stringResource(R.string.guess_label))
+        }
+
+        when {
+            query.isNotBlank() && suggestions.isEmpty() ->
+                Text(stringResource(R.string.no_match), color = Color.White)
+
+            query.isNotBlank() -> SuggestionList(suggestions, ::guess)
+
+            guessIds.isEmpty() && !finished ->
+                Text(stringResource(R.string.rules), color = Color.White, fontSize = 16.sp)
+
+            else -> GuessList(guessIds.reversed().map(byId::getValue), target)
         }
     }
 }
 
 @Composable
-fun GetHomeButton(start: () -> Unit) {
-    AndroidView(
-        factory = { context ->
-            val view = LayoutInflater.from(context).inflate(R.layout.home_button, null, false)
-            val button = view.findViewById<ImageButton>(R.id.homeButton)
-            button.setOnClickListener { start() }
-            view
+private fun SuggestionList(suggestions: List<Pokemon>, onPick: (Pokemon) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(suggestions) { state.scrollToItem(0) }
+    LazyColumn(
+        state = state,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
+    ) {
+        items(suggestions, key = { it.id }) { pokemon ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .clickable { onPick(pokemon) }
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TypeBadge(pokemon)
+                PokemonNames(pokemon)
+            }
         }
-    )
+    }
+}
+
+@Composable
+private fun GuessList(guesses: List<Pokemon>, target: Pokemon) {
+    val state = rememberLazyListState()
+    LaunchedEffect(guesses.size) { state.scrollToItem(0) }
+    LazyColumn(
+        state = state,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
+    ) {
+        items(guesses, key = { it.id }) { GuessCard(it, target) }
+    }
+}
+
+@Composable
+private fun GuessCard(guess: Pokemon, target: Pokemon) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TypeBadge(guess)
+            PokemonNames(guess)
+        }
+        // Four cells per row: a single row of eight doesn't fit on a phone.
+        hintsFor(guess, target).chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { HintCell(it, Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HintCell(hint: Hint, modifier: Modifier) {
+    val (background, foreground) = when {
+        hint.match == Match.EXACT -> ExactGreen to Color.White
+        hint.match == Match.PARTIAL || hint.direction != null -> PartialYellow to Color.Black
+        else -> WrongRed to Color.White
+    }
+    val spoken = when {
+        hint.match == Match.EXACT -> "correct"
+        hint.direction == Direction.HIGHER -> "the answer is higher"
+        hint.direction == Direction.LOWER -> "the answer is lower"
+        hint.match == Match.PARTIAL -> "the answer has it as its other type"
+        else -> "wrong"
+    }
+    val arrow = when (hint.direction) {
+        Direction.HIGHER -> " ▲"
+        Direction.LOWER -> " ▼"
+        null -> ""
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(background)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 2.dp, vertical = 4.dp)
+            .clearAndSetSemantics { contentDescription = "${hint.label}: ${hint.value}, $spoken" },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(hint.label, color = foreground, fontSize = 11.sp, lineHeight = 13.sp)
+        Text(
+            hint.value + arrow,
+            color = foreground,
+            fontSize = 13.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun ResultCard(
+    target: Pokemon,
+    won: Boolean,
+    guesses: Int,
+    stats: Stats,
+    onPlayAgain: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Sun)
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            stringResource(if (won) R.string.won else R.string.lost, target.name),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            stringResource(R.string.result_stats, guesses, stats.streak, stats.wins, stats.best),
+            textAlign = TextAlign.Center,
+        )
+        Button(onClick = onPlayAgain) { Text(stringResource(R.string.play_again)) }
+    }
 }

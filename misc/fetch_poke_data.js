@@ -1,101 +1,82 @@
-import fs from 'fs';
+// Regenerates app/src/main/res/raw/data.json from PokeAPI's published CSV tables.
+// Usage (Node 18+): node misc/fetch_poke_data.js
+const fs = require('fs');
+const path = require('path');
 
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const BASE = 'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/';
+const OUTPUT = path.join(__dirname, '../app/src/main/res/raw/data.json');
+const FRENCH = '5';
+const ENGLISH = '9';
 
-var data = {};
-var count = 0;
-while (count < 1025) {
-    var base_req = await fetch(
-        `https://pokeapi.co/api/v2/pokemon/?offset=${count}&limit=10`
-    );
-    count += 10;
-    var base_res = await base_req.json();
-
-    for (const x in base_res['results']) {
-        var poke_url = base_res['results'][x]['url'];
-        var poke_req = await fetch(poke_url);
-        var poke_res = await poke_req.json();
-
-        var species_url = poke_res['species']['url'];
-        var species_req = await fetch(species_url);
-        var species_res = await species_req.json();
-
-        var evo_chain_url = species_res['evolution_chain']['url'];
-        var evo_chain_req = await fetch(evo_chain_url);
-        var evo_chain_res = await evo_chain_req.json();
-
-        var name = poke_res['name'];
-        var fr_name = 'caca';
-        var names = species_res['names'];
-        for (const y in names) {
-            if (names[y]['language']['name'] == 'fr') {
-                fr_name = names[y]['name'];
-            }
-        }
-
-        var types = poke_res['types'];
-        var type1 = null;
-        var type2 = null;
-        if (types.length == 1) {
-            type1 = types[0]['type']['name'];
-        } else {
-            type1 = types[0]['type']['name'];
-            type2 = types[1]['type']['name'];
-        }
-
-        var habitat = null;
-        if (species_res['habitat'] != null) {
-            habitat = species_res['habitat']['name'];
-        }
-        var color = species_res['color']['name'];
-
-        var evolution_stage = -1;
-        if (
-            evo_chain_res['chain']['species']['name'] == name ||
-            evo_chain_res['chain']['evolves_to'].length == 0
-        ) {
-            evolution_stage = 1;
-        } else if (
-            evo_chain_res['chain']['evolves_to'][0]['species']['name'] == name
-        ) {
-            evolution_stage = 2;
-        } else {
-            evolution_stage = 3;
-        }
-        var height = poke_res['height'];
-        var weight = poke_res['weight'];
-
-        var link = poke_res['sprites']['front_default'];
-
-        console.log(
-            name,
-            fr_name,
-            type1,
-            type2,
-            habitat,
-            color,
-            evolution_stage,
-            height,
-            weight,
-            link
-        );
-
-        data[name] = {
-            french_name: fr_name,
-            type1: type1,
-            type2: type2,
-            habitat: habitat,
-            color: color,
-            evolution_stage: evolution_stage,
-            height: height,
-            weight: weight,
-            image_link: link
-        };
-        await sleep(500);
+function parseCsv(text) {
+    const rows = [];
+    let row = [], field = '', quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+            if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
+            else if (c === '"') quoted = false;
+            else field += c;
+        } else if (c === '"') quoted = true;
+        else if (c === ',') { row.push(field); field = ''; }
+        else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else if (c !== '\r') field += c;
     }
-    await sleep(500);
+    if (field || row.length) { row.push(field); rows.push(row); }
+    const [header, ...body] = rows;
+    return body.map((r) => Object.fromEntries(header.map((h, i) => [h, r[i]])));
 }
 
-fs.writeFileSync('./prout.json', JSON.stringify(data, null, 4));
+async function table(name) {
+    const res = await fetch(`${BASE}${name}.csv`);
+    if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+    return parseCsv(await res.text());
+}
+
+async function main() {
+    const [species, names, pokemon, pokemonTypes, types, colors, habitats] = await Promise.all(
+        ['pokemon_species', 'pokemon_species_names', 'pokemon', 'pokemon_types', 'types',
+            'pokemon_colors', 'pokemon_habitats'].map(table)
+    );
+    const byId = (rows) => new Map(rows.map((r) => [r.id, r]));
+    const speciesById = byId(species);
+    const typeById = byId(types);
+    const colorById = byId(colors);
+    const habitatById = byId(habitats);
+    const defaultForm = new Map(
+        pokemon.filter((p) => p.is_default === '1').map((p) => [p.species_id, p])
+    );
+    const nameOf = new Map(names.map((n) => [`${n.pokemon_species_id}/${n.local_language_id}`, n.name]));
+    const typeOf = new Map(
+        pokemonTypes.map((t) => [`${t.pokemon_id}/${t.slot}`, typeById.get(t.type_id).identifier])
+    );
+
+    // Walk up the evolution chain, so that branching evolutions share the same stage.
+    const stage = (s) => {
+        const parent = speciesById.get(s.evolves_from_species_id);
+        return parent ? stage(parent) + 1 : 1;
+    };
+
+    const data = species.map((s) => {
+        const form = defaultForm.get(s.id);
+        const name = nameOf.get(`${s.id}/${ENGLISH}`);
+        return {
+            id: Number(s.id),
+            name,
+            french_name: nameOf.get(`${s.id}/${FRENCH}`) ?? name,
+            type1: typeOf.get(`${form.id}/1`),
+            type2: typeOf.get(`${form.id}/2`) ?? null,
+            habitat: habitatById.get(s.habitat_id)?.identifier ?? null,
+            color: colorById.get(s.color_id).identifier,
+            generation: Number(s.generation_id),
+            evolution_stage: stage(s),
+            height: Number(form.height), // decimetres
+            weight: Number(form.weight), // hectograms
+        };
+    }).sort((a, b) => a.id - b.id);
+
+    fs.writeFileSync(OUTPUT, `[\n${data.map((d) => JSON.stringify(d)).join(',\n')}\n]\n`);
+    console.log(`Wrote ${data.length} species`);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
